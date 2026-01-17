@@ -1,0 +1,169 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = "file:./dashboard.db"
+}
+
+// Calendar Events
+model Event {
+  id          String   @id @default(cuid())
+  title       String
+  description String?
+  startDate   DateTime
+  endDate     DateTime?
+  allDay      Boolean  @default(false)
+  location    String?
+  category    String   @default("personal") // personal, work, family, etc.
+  color       String   @default("#3b82f6")
+  externalId  String?  // For synced calendar events
+  source      String   @default("local") // local, google, outlook, apple
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+}
+
+// Bills and Payments
+model Bill {
+  id                String    @id @default(cuid())
+  name              String
+  amount            Float
+  dueDay            Int       // Day of month (1-31)
+  frequency         String    @default("monthly") // monthly, quarterly, annually, one-time, custom
+  frequencyInterval Int?      // For custom: every X...
+  frequencyUnit     String?   // For custom: days, weeks, months
+  category          String    @default("utilities") // utilities, subscription, insurance, etc.
+  autopay           Boolean   @default(false)
+  notes             String?
+  url               String?   // Link to payment portal
+  nextDueDate       DateTime  // The next upcoming due date
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+  payments          Payment[]
+}
+
+model Payment {
+  id        String   @id @default(cuid())
+  billId    String
+  bill      Bill     @relation(fields: [billId], references: [id], onDelete: Cascade)
+  amount    Float
+  paidDate  DateTime
+  createdAt DateTime @default(now())
+}
+
+// Reminders
+model Reminder {
+  id          String   @id @default(cuid())
+  title       String
+  description String?
+  dueDate     DateTime
+  recurring   Boolean  @default(false)
+  frequency   String?  // daily, weekly, monthly, yearly
+  category    String   @default("general") // general, tax, birthday, maintenance
+  completed   Boolean  @default(false)
+  priority    String   @default("medium") // low, medium, high
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+}
+
+// Birthdays
+model Birthday {
+  id        String   @id @default(cuid())
+  name      String
+  date      DateTime // Month and day stored, year optional
+  notes     String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+// Tax Deadlines
+model TaxDeadline {
+  id          String   @id @default(cuid())
+  name        String
+  date        DateTime
+  description String?
+  recurring   Boolean  @default(true)
+  completed   Boolean  @default(false)
+  year        Int
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+}
+
+// House Maintenance
+model HouseItem {
+  id            String   @id @default(cuid())
+  name          String
+  category      String   // maintenance, appliance, improvement
+  lastServiced  DateTime?
+  nextService   DateTime?
+  frequency     String?  // monthly, quarterly, annually
+  warrantyEnd   DateTime?
+  notes         String?
+  serviceProvider String?
+  cost          Float?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+}
+
+// Car Maintenance
+model CarItem {
+  id            String   @id @default(cuid())
+  vehicle       String   // Vehicle name/identifier
+  itemType      String   // oil_change, inspection, registration, insurance, maintenance
+  description   String?
+  lastDate      DateTime?
+  nextDate      DateTime?
+  mileage       Int?
+  cost          Float?
+  notes         String?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+}
+
+// Financial Goals
+model Goal {
+  id          String   @id @default(cuid())
+  name        String
+  targetAmount Float
+  currentAmount Float   @default(0)
+  targetDate  DateTime?
+  category    String   @default("savings") // savings, debt, investment
+  notes       String?
+  completed   Boolean  @default(false)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+}
+
+// Documents
+model Document {
+  id          String   @id @default(cuid())
+  name        String
+  category    String   // tax, receipt, warranty, insurance, other
+  filePath    String
+  fileSize    Int
+  mimeType    String
+  notes       String?
+  tags        String?  // Comma-separated tags
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+}
+
+// Notes
+model Note {
+  id        String   @id @default(cuid())
+  title     String?
+  content   String
+  category  String   @default("general") // general, journal, idea
+  pinned    Boolean  @default(false)
+  tags      String?  // Comma-separated tags
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+// Settings
+model Setting {
+  id    String @id @default(cuid())
+  key   String @unique
+  value String
+}
