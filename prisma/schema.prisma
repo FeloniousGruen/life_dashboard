@@ -167,3 +167,34 @@ model Setting {
   key   String @unique
   value String
 }
+
+// Gmail Integration
+model GmailConnection {
+  id           String    @id @default(cuid())
+  email        String    @unique
+  accessToken  String
+  refreshToken String
+  tokenExpiry  DateTime
+  lastSyncAt   DateTime?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+}
+
+model DetectedBill {
+  id           String    @id @default(cuid())
+  emailId      String    @unique
+  emailSubject String
+  emailFrom    String
+  emailDate    DateTime
+  emailSnippet String?   // Preview text from email
+  billerName   String?   // Extracted or null if couldn't parse
+  amount       Float?    // Extracted or null if couldn't parse
+  dueDate      DateTime? // Extracted or null if couldn't parse
+  category     String?   // Guessed category
+  confidence   Float     @default(0) // 0-1 score of how confident we are this is a bill
+  status       String    @default("pending") // pending, imported, dismissed
+  parseErrors  String?   // What couldn't be parsed (for UI display)
+  importedBillId String? // Reference to Bill if imported
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+}
