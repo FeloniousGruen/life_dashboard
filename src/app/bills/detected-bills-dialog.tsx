@@ -18,7 +18,7 @@ import {
   importDetectedBill,
   dismissDetectedBill,
 } from "./gmail-actions";
-import { Mail, Check, X, AlertCircle, Loader2 } from "lucide-react";
+import { Mail, Check, X, AlertCircle, Loader2, Sparkles, FileText } from "lucide-react";
 
 interface DetectedBill {
   id: string;
@@ -57,6 +57,11 @@ export function DetectedBillsDialog({ pendingCount }: DetectedBillsDialogProps) 
     setLoading(false);
   }
 
+  // Remove a bill from local state (no reload flash)
+  function removeBill(billId: string) {
+    setBills((prev) => prev.filter((b) => b.id !== billId));
+  }
+
   if (pendingCount === 0) {
     return null;
   }
@@ -92,8 +97,8 @@ export function DetectedBillsDialog({ pendingCount }: DetectedBillsDialogProps) 
               <DetectedBillCard
                 key={bill.id}
                 bill={bill}
-                onImport={() => loadBills()}
-                onDismiss={() => loadBills()}
+                onImport={() => removeBill(bill.id)}
+                onDismiss={() => removeBill(bill.id)}
               />
             ))}
           </div>
@@ -112,7 +117,6 @@ interface DetectedBillCardProps {
 function DetectedBillCard({ bill, onImport, onDismiss }: DetectedBillCardProps) {
   const [editing, setEditing] = useState(false);
   const [importing, setImporting] = useState(false);
-  const [dismissing, setDismissing] = useState(false);
 
   // Editable fields
   const [name, setName] = useState(bill.billerName || "");
@@ -145,6 +149,7 @@ function DetectedBillCard({ bill, onImport, onDismiss }: DetectedBillCardProps) 
         frequency: "monthly",
         category,
         autopay: false,
+        dueDate: bill.dueDate, // Pass the detected due date
       });
       onImport();
     } catch (error) {
@@ -154,174 +159,182 @@ function DetectedBillCard({ bill, onImport, onDismiss }: DetectedBillCardProps) 
   }
 
   async function handleDismiss() {
-    setDismissing(true);
+    // Remove from UI immediately for smooth UX
+    onDismiss();
+    // Then persist to server in background
     try {
       await dismissDetectedBill(bill.id);
-      onDismiss();
     } catch (error) {
       console.error("Failed to dismiss:", error);
+      // Note: Card is already removed from UI. Could add error handling to restore it if needed.
     }
-    setDismissing(false);
   }
 
   return (
     <Card>
       <CardContent className="p-4">
-        <div className="flex items-start justify-between gap-4">
-          <div className="flex-1 min-w-0">
-            {/* Header with confidence */}
-            <div className="flex items-center gap-2 mb-2">
-              <Badge className={confidenceColor}>
-                {confidencePercent}% confidence
-              </Badge>
-              {bill.parseErrors && (
-                <Badge variant="outline" className="text-orange-600">
-                  <AlertCircle className="h-3 w-3 mr-1" />
-                  Partial
-                </Badge>
-              )}
+        {/* Header with confidence and AI badge */}
+        <div className="flex items-center gap-2 mb-2 flex-wrap">
+          <Badge className={confidenceColor}>
+            {confidencePercent}% confidence
+          </Badge>
+          {bill.parseErrors && bill.parseErrors.length > 50 ? (
+            // LLM reasoning (longer text)
+            <Badge variant="outline" className="text-blue-600">
+              <Sparkles className="h-3 w-3 mr-1" />
+              AI Classified
+            </Badge>
+          ) : bill.parseErrors ? (
+            // Legacy parse errors
+            <Badge variant="outline" className="text-orange-600">
+              <AlertCircle className="h-3 w-3 mr-1" />
+              Partial
+            </Badge>
+          ) : null}
+        </div>
+
+        {/* Email info */}
+        <p className="text-sm text-muted-foreground truncate">
+          From: {bill.emailFrom}
+        </p>
+        <p className="text-sm font-medium truncate mb-2">
+          {bill.emailSubject}
+        </p>
+
+        {/* Bill summary */}
+        <div className="flex flex-wrap items-center gap-2 mt-2 mb-3">
+          <span className="font-semibold">
+            {bill.billerName || "Unknown biller"}
+          </span>
+          <span className="text-lg font-bold">
+            {bill.amount !== null ? `$${bill.amount.toFixed(2)}` : "$???"}
+          </span>
+          {bill.dueDate && (
+            <span className="text-sm text-muted-foreground">
+              Due: {new Date(bill.dueDate).toLocaleDateString()}
+            </span>
+          )}
+        </div>
+
+        {/* LLM reasoning or parse errors */}
+        {bill.parseErrors && (
+          <p className={`text-xs mb-3 ${bill.parseErrors.length > 50 ? 'text-muted-foreground italic' : 'text-orange-600'}`}>
+            {bill.parseErrors.length > 50 ? `AI: "${bill.parseErrors}"` : bill.parseErrors}
+          </p>
+        )}
+
+        {/* Editable fields */}
+        {editing && (
+          <div className="grid grid-cols-2 gap-2 mb-3">
+            <div>
+              <label className="text-xs text-muted-foreground">Name</label>
+              <Input
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder="Biller name"
+                className="h-8"
+              />
             </div>
+            <div>
+              <label className="text-xs text-muted-foreground">Amount ($)</label>
+              <Input
+                type="number"
+                step="0.01"
+                value={amount}
+                onChange={(e) => setAmount(e.target.value)}
+                placeholder="0.00"
+                className="h-8"
+              />
+            </div>
+            <div>
+              <label className="text-xs text-muted-foreground">Due Day</label>
+              <Input
+                type="number"
+                min="1"
+                max="31"
+                value={dueDay}
+                onChange={(e) => setDueDay(e.target.value)}
+                placeholder="15"
+                className="h-8"
+              />
+            </div>
+            <div>
+              <label className="text-xs text-muted-foreground">Category</label>
+              <select
+                value={category}
+                onChange={(e) => setCategory(e.target.value)}
+                className="h-8 w-full rounded-md border border-input bg-background px-3 text-sm"
+              >
+                <option value="utilities">Utilities</option>
+                <option value="communications">Communications</option>
+                <option value="insurance">Insurance</option>
+                <option value="credit card">Credit Card</option>
+                <option value="subscription">Subscription</option>
+                <option value="mortgage">Mortgage</option>
+                <option value="loan">Loan</option>
+                <option value="healthcare">Healthcare</option>
+                <option value="other">Other</option>
+              </select>
+            </div>
+          </div>
+        )}
 
-            {/* Email info */}
-            <p className="text-sm text-muted-foreground truncate">
-              From: {bill.emailFrom}
-            </p>
-            <p className="text-sm font-medium truncate mb-2">
-              {bill.emailSubject}
-            </p>
-
-            {/* Editable fields */}
-            {editing ? (
-              <div className="grid grid-cols-2 gap-2 mt-3">
-                <div>
-                  <label className="text-xs text-muted-foreground">Name</label>
-                  <Input
-                    value={name}
-                    onChange={(e) => setName(e.target.value)}
-                    placeholder="Biller name"
-                    className="h-8"
-                  />
-                </div>
-                <div>
-                  <label className="text-xs text-muted-foreground">Amount ($)</label>
-                  <Input
-                    type="number"
-                    step="0.01"
-                    value={amount}
-                    onChange={(e) => setAmount(e.target.value)}
-                    placeholder="0.00"
-                    className="h-8"
-                  />
-                </div>
-                <div>
-                  <label className="text-xs text-muted-foreground">Due Day</label>
-                  <Input
-                    type="number"
-                    min="1"
-                    max="31"
-                    value={dueDay}
-                    onChange={(e) => setDueDay(e.target.value)}
-                    placeholder="15"
-                    className="h-8"
-                  />
-                </div>
-                <div>
-                  <label className="text-xs text-muted-foreground">Category</label>
-                  <select
-                    value={category}
-                    onChange={(e) => setCategory(e.target.value)}
-                    className="h-8 w-full rounded-md border border-input bg-background px-3 text-sm"
-                  >
-                    <option value="utilities">Utilities</option>
-                    <option value="communications">Communications</option>
-                    <option value="insurance">Insurance</option>
-                    <option value="credit card">Credit Card</option>
-                    <option value="subscription">Subscription</option>
-                    <option value="mortgage">Mortgage</option>
-                    <option value="loan">Loan</option>
-                    <option value="healthcare">Healthcare</option>
-                    <option value="other">Other</option>
-                  </select>
-                </div>
-              </div>
-            ) : (
-              <div className="flex items-center gap-4 mt-2">
-                <span className="font-semibold">
-                  {bill.billerName || "Unknown biller"}
-                </span>
-                <span className="text-lg font-bold">
-                  {bill.amount !== null ? `$${bill.amount.toFixed(2)}` : "$???"}
-                </span>
-                {bill.dueDate && (
-                  <span className="text-sm text-muted-foreground">
-                    Due: {new Date(bill.dueDate).toLocaleDateString()}
-                  </span>
+        {/* Actions - horizontal row at bottom */}
+        <div className="flex items-center gap-2 pt-2 border-t">
+          {editing ? (
+            <>
+              <Button type="button" size="sm" onClick={handleImport} disabled={importing}>
+                {importing ? (
+                  <Loader2 className="h-4 w-4 animate-spin mr-1" />
+                ) : (
+                  <Check className="h-4 w-4 mr-1" />
                 )}
-              </div>
-            )}
-
-            {bill.parseErrors && (
-              <p className="text-xs text-orange-600 mt-1">{bill.parseErrors}</p>
-            )}
-          </div>
-
-          {/* Actions */}
-          <div className="flex flex-col gap-2">
-            {editing ? (
-              <>
-                <Button size="sm" onClick={handleImport} disabled={importing}>
-                  {importing ? (
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                  ) : (
-                    <Check className="h-4 w-4" />
-                  )}
-                </Button>
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  onClick={() => setEditing(false)}
-                >
-                  Cancel
-                </Button>
-              </>
-            ) : (
-              <>
-                <Button
-                  size="sm"
-                  onClick={handleImport}
-                  disabled={importing}
-                  title="Import as bill"
-                >
-                  {importing ? (
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                  ) : (
-                    <Check className="h-4 w-4" />
-                  )}
-                </Button>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  onClick={() => setEditing(true)}
-                  title="Edit before importing"
-                >
-                  Edit
-                </Button>
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  onClick={handleDismiss}
-                  disabled={dismissing}
-                  title="Not a bill"
-                >
-                  {dismissing ? (
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                  ) : (
-                    <X className="h-4 w-4" />
-                  )}
-                </Button>
-              </>
-            )}
-          </div>
+                Save
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                onClick={() => setEditing(false)}
+              >
+                Cancel
+              </Button>
+            </>
+          ) : (
+            <>
+              <Button
+                type="button"
+                size="sm"
+                onClick={handleImport}
+                disabled={importing}
+              >
+                {importing ? (
+                  <Loader2 className="h-4 w-4 animate-spin mr-1" />
+                ) : (
+                  <Check className="h-4 w-4 mr-1" />
+                )}
+                Import
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => setEditing(true)}
+              >
+                Edit
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                onClick={handleDismiss}
+                className="text-muted-foreground"
+              >
+                <X className="h-4 w-4 mr-1" />
+                Dismiss
+              </Button>
+            </>
+          )}
         </div>
       </CardContent>
     </Card>

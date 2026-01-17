@@ -63,19 +63,24 @@ export async function scanEmails(options: { daysBack?: number } = {}) {
   }
 
   try {
-    const scannedBills = await scanEmailsForBills(accessToken, {
+    const result = await scanEmailsForBills(accessToken, {
       daysBack: options.daysBack || 30,
       maxEmails: 100,
     });
 
     // Store detected bills (skip duplicates)
     let newCount = 0;
-    for (const bill of scannedBills) {
+    for (const bill of result.bills) {
       const existing = await prisma.detectedBill.findUnique({
         where: { emailId: bill.emailId },
       });
 
       if (!existing) {
+        // Handle parseErrors from legacy mode
+        const parseErrors = bill.parsed?.parseErrors?.length
+          ? bill.parsed.parseErrors.join('; ')
+          : null;
+
         await prisma.detectedBill.create({
           data: {
             emailId: bill.emailId,
@@ -83,14 +88,12 @@ export async function scanEmails(options: { daysBack?: number } = {}) {
             emailFrom: bill.emailFrom,
             emailDate: bill.emailDate,
             emailSnippet: bill.emailSnippet,
-            billerName: bill.parsed.billerName,
-            amount: bill.parsed.amount,
-            dueDate: bill.parsed.dueDate,
-            category: bill.parsed.category,
-            confidence: bill.parsed.confidence,
-            parseErrors: bill.parsed.parseErrors.length > 0
-              ? bill.parsed.parseErrors.join('; ')
-              : null,
+            billerName: bill.billerName,
+            amount: bill.amount,
+            dueDate: bill.dueDate ? new Date(bill.dueDate) : null,
+            category: bill.category,
+            confidence: bill.confidence,
+            parseErrors: bill.reasoning || parseErrors,
             status: 'pending',
           },
         });
@@ -107,8 +110,9 @@ export async function scanEmails(options: { daysBack?: number } = {}) {
 
     return {
       success: true,
-      scannedCount: scannedBills.length,
+      scannedCount: result.bills.length,
       newCount,
+      stats: result.stats,
     };
   } catch (error) {
     console.error('Failed to scan emails:', error);
@@ -135,8 +139,14 @@ export async function importDetectedBill(
     category: string;
     autopay: boolean;
     notes?: string;
+    dueDate?: Date | null; // Use the detected due date if available
   }
 ) {
+  // Use the detected due date if provided, otherwise calculate from dueDay
+  const nextDueDate = billData.dueDate
+    ? new Date(billData.dueDate)
+    : calculateNextDueDate(billData.dueDay);
+
   // Create the bill
   const bill = await prisma.bill.create({
     data: {
@@ -147,7 +157,7 @@ export async function importDetectedBill(
       category: billData.category,
       autopay: billData.autopay,
       notes: billData.notes,
-      nextDueDate: calculateNextDueDate(billData.dueDay),
+      nextDueDate,
     },
   });
 

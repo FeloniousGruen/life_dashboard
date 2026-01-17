@@ -34,7 +34,8 @@ export function GmailControls({ connection, pendingBillsCount }: GmailControlsPr
     try {
       const result = await scanEmails({ daysBack });
       if (result.success) {
-        setScanResult(`Found ${result.newCount} new bills`);
+        const aiNote = result.stats?.ollamaAvailable ? " (AI)" : "";
+        setScanResult(`Found ${result.newCount} new bills${aiNote}`);
       } else {
         setScanResult(result.error || "Scan failed");
       }
@@ -44,8 +45,8 @@ export function GmailControls({ connection, pendingBillsCount }: GmailControlsPr
 
     setScanning(false);
 
-    // Clear result after 3 seconds
-    setTimeout(() => setScanResult(null), 3000);
+    // Clear result after 5 seconds
+    setTimeout(() => setScanResult(null), 5000);
   }
 
   async function handleDisconnect() {

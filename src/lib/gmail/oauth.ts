@@ -1,6 +1,10 @@
 import { OAuth2Client } from 'google-auth-library';
+import { google } from 'googleapis';
 
-const SCOPES = ['https://www.googleapis.com/auth/gmail.readonly'];
+const SCOPES = [
+  'https://www.googleapis.com/auth/gmail.readonly',
+  'https://www.googleapis.com/auth/userinfo.email',
+];
 
 export function getOAuth2Client(): OAuth2Client {
   const clientId = process.env.GOOGLE_CLIENT_ID;
@@ -66,16 +70,13 @@ export async function getUserEmail(accessToken: string): Promise<string> {
   const oauth2Client = getOAuth2Client();
   oauth2Client.setCredentials({ access_token: accessToken });
 
-  const response = await fetch('https://www.googleapis.com/oauth2/v2/userinfo', {
-    headers: {
-      Authorization: `Bearer ${accessToken}`,
-    },
-  });
+  // Use Gmail API to get profile which includes email
+  const gmail = google.gmail({ version: 'v1', auth: oauth2Client });
+  const profile = await gmail.users.getProfile({ userId: 'me' });
 
-  if (!response.ok) {
+  if (!profile.data.emailAddress) {
     throw new Error('Failed to get user email');
   }
 
-  const data = await response.json();
-  return data.email;
+  return profile.data.emailAddress;
 }

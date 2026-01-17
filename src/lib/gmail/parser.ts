@@ -1,83 +1,190 @@
 import { GmailMessage } from './client';
 
+/**
+ * Hard-negative patterns - ONLY reject when we are 100% certain it's NOT a bill
+ * These patterns are intentionally conservative to avoid false negatives
+ */
+const HARD_NEGATIVE_PATTERNS = [
+  // Shipping notifications - very specific patterns
+  /your (order|package|shipment) has shipped/i,
+  /tracking (number|#|info)/i,
+  /out for delivery/i,
+  /delivered to/i,
+
+  // Security/account alerts - very specific
+  /password reset/i,
+  /verify your email/i,
+  /sign-?in (alert|notification)/i,
+  /new device (signed|logged) in/i,
+  /suspicious (activity|login)/i,
+
+  // Marketing - require BOTH discount language AND call to action
+  /(\d+%\s*off|save\s*\$\d+).{0,50}(shop now|act now|limited time|sale ends)/i,
+
+  // Completed refunds
+  /refund.{0,30}(processed|issued|complete|successful)/i,
+  /your refund of \$/i,
+
+  // Order confirmations (already paid)
+  /thank you for your (order|purchase)/i,
+  /order (confirmation|confirmed)/i,
+  /payment (successful|confirmed|received)/i,
+
+  // Receipts (already paid - not bills)
+  /receipt for your (payment|purchase|order)/i,
+  /your receipt from/i,  // "Your receipt from [Company]"
+  /payment receipt/i,
+  /you paid \$/i,
+  /successfully paid/i,
+  /payment of .{0,20}\$.{0,20}(was|has been) (received|processed)/i,
+
+  // Payment confirmations (already paid - not bills)
+  /your payment (of|for) .{0,30}(has been|was) (received|confirmed|processed)/i,
+  /we('ve| have) received your payment/i,
+  /payment confirmed/i,
+  /transaction (complete|successful)/i,
+  /thank you for (your )?paying/i,
+  /payment.{0,20}(complete|processed|went through)/i,
+  /charged.{0,30}(to your|your card|successfully)/i,
+  /your (card|account) (was|has been) charged/i,
+  /we.{0,10}charged your/i,
+
+  // Auto-pay confirmations (already paid)
+  /auto-?pay.{0,30}(processed|complete|successful)/i,
+  /automatic payment.{0,30}(processed|complete|successful|made)/i,
+  /scheduled payment.{0,20}(processed|complete|successful)/i,
+
+  // NOTE: Removed newsletter patterns (unsubscribe, view in browser) as they
+  // appear in the footer of legitimate bills too
+];
+
+/**
+ * Check if an email is definitely NOT a bill based on hard-negative patterns
+ * Returns the rejection reason if rejected, null if it might be a bill
+ */
+export function isDefinitelyNotBill(message: GmailMessage): string | null {
+  const textToCheck = `${message.subject} ${message.body.slice(0, 1000)}`;
+
+  for (const pattern of HARD_NEGATIVE_PATTERNS) {
+    if (pattern.test(textToCheck)) {
+      return `Matches hard-negative pattern: ${pattern.source.slice(0, 40)}...`;
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Check if an email body has enough bill-related info that we don't need PDF extraction
+ */
+export function hasEnoughBillInfo(body: string): boolean {
+  // Check for amount pattern - support multiple currencies ($, £, €, ¥)
+  const hasAmount = /[$£€¥][\d,]+\.?\d{0,2}/.test(body);
+
+  // Check for due date pattern - including simple "Due [date]" format
+  const hasDueDate = /due.{0,20}(date|by)|pay.{0,10}by|\bdue\s+\w+\s+\d/i.test(body);
+
+  // If we have both, no need to extract PDF
+  return hasAmount && hasDueDate;
+}
+
+// ============================================================
+// LEGACY REGEX PARSER - Used as fallback when Ollama is unavailable
+// ============================================================
+
 export interface ParsedBill {
   billerName: string | null;
   amount: number | null;
   dueDate: Date | null;
   category: string | null;
-  confidence: number; // 0-1
-  parseErrors: string[]; // What we couldn't parse
+  confidence: number;
+  parseErrors: string[];
+  rejectionReason: string | null;
 }
 
-// Known biller patterns for categorization
-const BILLER_PATTERNS: { pattern: RegExp; category: string; name?: string }[] = [
+// Known biller domains for legacy mode
+const KNOWN_BILLER_DOMAINS: { domain: string; name: string; category: string }[] = [
   // Utilities
-  { pattern: /electric|power|energy|pge|edison|duke energy/i, category: 'utilities' },
-  { pattern: /gas|natural gas/i, category: 'utilities' },
-  { pattern: /water|sewer|sewage/i, category: 'utilities' },
-  { pattern: /trash|waste|garbage|recycl/i, category: 'utilities' },
+  { domain: 'pge.com', name: 'PG&E', category: 'utilities' },
+  { domain: 'sce.com', name: 'SCE', category: 'utilities' },
+  { domain: 'sdge.com', name: 'SDG&E', category: 'utilities' },
+  { domain: 'duke-energy.com', name: 'Duke Energy', category: 'utilities' },
+  { domain: 'coned.com', name: 'Con Edison', category: 'utilities' },
 
   // Communications
-  { pattern: /verizon/i, category: 'communications', name: 'Verizon' },
-  { pattern: /at&t|att\b/i, category: 'communications', name: 'AT&T' },
-  { pattern: /t-mobile|tmobile/i, category: 'communications', name: 'T-Mobile' },
-  { pattern: /xfinity|comcast/i, category: 'communications', name: 'Xfinity' },
-  { pattern: /spectrum/i, category: 'communications', name: 'Spectrum' },
-  { pattern: /cox\s*(communication)?/i, category: 'communications', name: 'Cox' },
+  { domain: 'verizon', name: 'Verizon', category: 'communications' },
+  { domain: 'att.com', name: 'AT&T', category: 'communications' },
+  { domain: 't-mobile', name: 'T-Mobile', category: 'communications' },
+  { domain: 'xfinity.com', name: 'Xfinity', category: 'communications' },
+  { domain: 'comcast', name: 'Comcast', category: 'communications' },
 
-  // Insurance
-  { pattern: /geico/i, category: 'insurance', name: 'GEICO' },
-  { pattern: /progressive/i, category: 'insurance', name: 'Progressive' },
-  { pattern: /allstate/i, category: 'insurance', name: 'Allstate' },
-  { pattern: /state farm/i, category: 'insurance', name: 'State Farm' },
-  { pattern: /liberty mutual/i, category: 'insurance', name: 'Liberty Mutual' },
-  { pattern: /insurance/i, category: 'insurance' },
-
-  // Credit Cards
-  { pattern: /chase/i, category: 'credit card', name: 'Chase' },
-  { pattern: /citi|citibank/i, category: 'credit card', name: 'Citi' },
-  { pattern: /amex|american express/i, category: 'credit card', name: 'American Express' },
-  { pattern: /capital one/i, category: 'credit card', name: 'Capital One' },
-  { pattern: /discover/i, category: 'credit card', name: 'Discover' },
-  { pattern: /bank of america/i, category: 'credit card', name: 'Bank of America' },
-  { pattern: /wells fargo/i, category: 'credit card', name: 'Wells Fargo' },
+  // Credit Cards / Banks
+  { domain: 'chase.com', name: 'Chase', category: 'credit card' },
+  { domain: 'citi.com', name: 'Citi', category: 'credit card' },
+  { domain: 'americanexpress', name: 'American Express', category: 'credit card' },
+  { domain: 'capitalone', name: 'Capital One', category: 'credit card' },
+  { domain: 'discover.com', name: 'Discover', category: 'credit card' },
 
   // Subscriptions
-  { pattern: /netflix/i, category: 'subscription', name: 'Netflix' },
-  { pattern: /spotify/i, category: 'subscription', name: 'Spotify' },
-  { pattern: /hulu/i, category: 'subscription', name: 'Hulu' },
-  { pattern: /disney\+|disneyplus/i, category: 'subscription', name: 'Disney+' },
-  { pattern: /amazon prime/i, category: 'subscription', name: 'Amazon Prime' },
-  { pattern: /apple\s*(music|tv|one)/i, category: 'subscription' },
-  { pattern: /youtube\s*(premium|tv)/i, category: 'subscription' },
-  { pattern: /hbo\s*(max)?/i, category: 'subscription', name: 'HBO Max' },
+  { domain: 'netflix.com', name: 'Netflix', category: 'subscription' },
+  { domain: 'spotify.com', name: 'Spotify', category: 'subscription' },
+  { domain: 'apple.com', name: 'Apple', category: 'subscription' },
+  { domain: 'google.com', name: 'Google', category: 'subscription' },
 
-  // Mortgage/Loans
-  { pattern: /mortgage/i, category: 'mortgage' },
-  { pattern: /loan\s*(payment|statement)/i, category: 'loan' },
-
-  // Healthcare
-  { pattern: /health|medical|dental|vision|pharmacy|cvs|walgreens/i, category: 'healthcare' },
+  // Payment Processors (often send invoices on behalf of businesses)
+  { domain: 'stripe.com', name: 'Stripe Invoice', category: 'other' },
+  { domain: 'paypal.com', name: 'PayPal', category: 'other' },
+  { domain: 'square.com', name: 'Square', category: 'other' },
+  { domain: 'venmo.com', name: 'Venmo', category: 'other' },
 ];
 
-// Amount extraction patterns
+// Positive bill signals for legacy mode
+const BILL_SIGNALS = [
+  /\b(your .* bill is ready|bill is now available)\b/i,
+  /\b(statement is ready|view your statement)\b/i,
+  /\b(payment due|amount due|balance due)\b/i,
+  /\b(autopay scheduled|automatic payment)\b/i,
+  /\b(invoice #|invoice from|new invoice)\b/i,
+  /^invoice:/i,  // Subject starts with "Invoice:"
+  /invoice.{0,10}(INV-|#)\w+/i,  // "Invoice: INV-XXXXX" or "Invoice #XXXXX"
+  /\bstatement.{0,10}(no\.|number|#)/i,  // "Statement No." or "Statement #"
+  /\bbattels\b/i,  // UK university bills
+  /\bpast due\b/i,  // Overdue bills
+  /\bdays? (past )?due\b/i,  // "X days past due"
+];
+
+// Amount extraction - prioritize bill-specific contexts, then fall back to general
 const AMOUNT_PATTERNS = [
-  /(?:amount\s*due|total\s*due|balance\s*due|total\s*amount|pay\s*this\s*amount)[:\s]*\$?\s*([\d,]+\.?\d*)/i,
-  /(?:you\s*owe|please\s*pay)[:\s]*\$?\s*([\d,]+\.?\d*)/i,
-  /\$\s*([\d,]+\.\d{2})(?:\s*(?:due|owed|total|balance))/i,
-  /(?:pay|payment\s*of)\s*\$?\s*([\d,]+\.?\d*)/i,
-  /(?:minimum\s*payment)[:\s]*\$?\s*([\d,]+\.?\d*)/i,
-  /(?:new\s*balance|current\s*balance)[:\s]*\$?\s*([\d,]+\.?\d*)/i,
+  // High priority: amounts with bill-specific keywords
+  // "Amount due: $X" or "Total due: $X" or "Balance due: $X"
+  /(?:amount|total|balance)\s*(?:due|owed)[:\s]*[$£€¥]?\s*([\d,]+\.\d{2})/i,
+  // "$X due" or "$X owed" or "$X total"
+  /[$£€¥]\s*([\d,]+\.\d{2})\s*(?:due|owed|total)/i,
+  // "Pay $X" or "Please pay $X"
+  /(?:please\s+)?pay\s*[$£€¥]\s*([\d,]+\.\d{2})/i,
+  // "Invoice total: $X" or "Invoice amount: $X" or just "Invoice: $X"
+  /invoice\s*(?:total|amount|for)?[:\s]*[$£€¥]\s*([\d,]+\.\d{2})/i,
+  // "New balance: $X" or "Current balance: $X"
+  /(?:new|current)\s*balance[:\s]*[$£€¥]?\s*([\d,]+\.\d{2})/i,
+  // "Your bill is $X" or "Your statement is $X"
+  /your\s*(?:bill|statement)\s*(?:is|:)\s*[$£€¥]?\s*([\d,]+\.\d{2})/i,
+
+  // Medium priority: standalone currency amounts (but only reasonable bill amounts $1-$10k)
+  // This catches "£50.66" style amounts when other patterns don't match
+  /[$£€¥]([\d,]+\.\d{2})/,
 ];
 
-// Due date extraction patterns
+// Due date extraction
 const DUE_DATE_PATTERNS = [
   /(?:due\s*date|payment\s*due|due\s*by|pay\s*by)[:\s]*(\w+\s+\d{1,2},?\s*\d{4})/i,
-  /(?:due\s*date|payment\s*due|due\s*by|pay\s*by)[:\s]*(\d{1,2}[\/\-]\d{1,2}[\/\-]\d{2,4})/i,
-  /(?:due|by)\s+(\w+\s+\d{1,2}(?:st|nd|rd|th)?(?:,?\s*\d{4})?)/i,
-  /(\w+\s+\d{1,2},?\s*\d{4})\s*(?:due\s*date|is\s*due)/i,
+  /(?:due\s*date|due\s*by|pay\s*by)[:\s]*(\d{1,2}[\/\-]\d{1,2}[\/\-]\d{2,4})/i,
+  // Simple "Due [Month Day, Year]" format (e.g., "Due September 1, 2025")
+  /\bdue\s+(\w+\s+\d{1,2},?\s*\d{4})/i,
 ];
 
+/**
+ * Legacy regex-based bill parser - used when Ollama is unavailable
+ */
 export function parseBillEmail(message: GmailMessage): ParsedBill {
   const result: ParsedBill = {
     billerName: null,
@@ -86,180 +193,93 @@ export function parseBillEmail(message: GmailMessage): ParsedBill {
     category: null,
     confidence: 0,
     parseErrors: [],
+    rejectionReason: null,
   };
 
-  const textToSearch = `${message.from} ${message.subject} ${message.body}`;
+  // Check hard negatives first
+  const rejectionReason = isDefinitelyNotBill(message);
+  if (rejectionReason) {
+    result.rejectionReason = rejectionReason;
+    return result;
+  }
 
-  // Extract biller name and category
-  const billerInfo = extractBillerInfo(message.from, message.subject);
-  result.billerName = billerInfo.name;
-  result.category = billerInfo.category;
+  // Check for known biller
+  const fromLower = message.from.toLowerCase();
+  for (const biller of KNOWN_BILLER_DOMAINS) {
+    if (fromLower.includes(biller.domain.toLowerCase())) {
+      result.billerName = biller.name;
+      result.category = biller.category;
+      result.confidence += 0.4;
+      break;
+    }
+  }
 
-  // Extract amount
-  result.amount = extractAmount(textToSearch);
+  // Check for positive bill signals
+  const textToCheck = `${message.subject} ${message.body}`;
+  for (const pattern of BILL_SIGNALS) {
+    if (pattern.test(textToCheck)) {
+      result.confidence += 0.2;
+      break;
+    }
+  }
+
+  // Extract amount with validation
+  // Patterns are ordered by specificity - try bill-specific patterns first
+  for (let i = 0; i < AMOUNT_PATTERNS.length; i++) {
+    const pattern = AMOUNT_PATTERNS[i];
+    const isGenericPattern = i === AMOUNT_PATTERNS.length - 1; // Last pattern is the generic fallback
+    const match = textToCheck.match(pattern);
+    if (match) {
+      const amount = parseFloat(match[1].replace(/,/g, ''));
+      // Validate: must be positive, non-zero
+      // Also reject amounts that look like dates (e.g., 12.25, 01.01)
+      const looksLikeDate = /^(0?[1-9]|1[0-2])\.(0?[1-9]|[12]\d|3[01])$/.test(match[1]);
+
+      // For generic pattern, be stricter: $1 - $10,000 (reasonable bill range)
+      // For specific patterns, allow up to $50,000 (mortgages, etc.)
+      const maxAmount = isGenericPattern ? 10000 : 50000;
+      const minAmount = isGenericPattern ? 1 : 0.01;
+
+      if (!isNaN(amount) && amount >= minAmount && amount <= maxAmount && !looksLikeDate) {
+        result.amount = amount;
+        result.confidence += 0.2;
+        break;
+      }
+    }
+  }
   if (result.amount === null) {
     result.parseErrors.push('Could not extract amount');
   }
 
   // Extract due date
-  result.dueDate = extractDueDate(textToSearch);
+  for (const pattern of DUE_DATE_PATTERNS) {
+    const match = textToCheck.match(pattern);
+    if (match) {
+      const parsed = new Date(match[1]);
+      if (!isNaN(parsed.getTime())) {
+        result.dueDate = parsed;
+        result.confidence += 0.15;
+        break;
+      }
+    }
+  }
   if (result.dueDate === null) {
     result.parseErrors.push('Could not extract due date');
   }
 
-  // Calculate confidence score
-  result.confidence = calculateConfidence(result, message);
+  // Extract biller name from email if not found
+  if (!result.billerName) {
+    const displayMatch = message.from.match(/^"?([^"<]+)"?\s*</);
+    if (displayMatch) {
+      const name = displayMatch[1].trim();
+      if (!/^(no-?reply|notifications?|billing|alerts?)$/i.test(name)) {
+        result.billerName = name;
+      }
+    }
+  }
+
+  // Cap confidence at 1.0
+  result.confidence = Math.min(result.confidence, 1);
 
   return result;
-}
-
-function extractBillerInfo(from: string, subject: string): { name: string | null; category: string | null } {
-  const searchText = `${from} ${subject}`;
-
-  for (const { pattern, category, name } of BILLER_PATTERNS) {
-    if (pattern.test(searchText)) {
-      // Extract name from email address if not provided
-      const extractedName = name || extractNameFromEmail(from);
-      return { name: extractedName, category };
-    }
-  }
-
-  // Fall back to extracting name from email
-  return { name: extractNameFromEmail(from), category: null };
-}
-
-function extractNameFromEmail(from: string): string | null {
-  // Try to extract display name: "Company Name <email@example.com>"
-  const displayMatch = from.match(/^"?([^"<]+)"?\s*</);
-  if (displayMatch) {
-    return displayMatch[1].trim();
-  }
-
-  // Try to extract from email domain: noreply@companyname.com
-  const emailMatch = from.match(/@([^.]+)\./);
-  if (emailMatch) {
-    // Capitalize first letter
-    const domain = emailMatch[1];
-    return domain.charAt(0).toUpperCase() + domain.slice(1);
-  }
-
-  return null;
-}
-
-function extractAmount(text: string): number | null {
-  for (const pattern of AMOUNT_PATTERNS) {
-    const match = text.match(pattern);
-    if (match) {
-      const amountStr = match[1].replace(/,/g, '');
-      const amount = parseFloat(amountStr);
-      if (!isNaN(amount) && amount > 0 && amount < 100000) {
-        return amount;
-      }
-    }
-  }
-  return null;
-}
-
-function extractDueDate(text: string): Date | null {
-  for (const pattern of DUE_DATE_PATTERNS) {
-    const match = text.match(pattern);
-    if (match) {
-      const dateStr = match[1];
-      const parsed = parseFlexibleDate(dateStr);
-      if (parsed && isReasonableDate(parsed)) {
-        return parsed;
-      }
-    }
-  }
-  return null;
-}
-
-function parseFlexibleDate(dateStr: string): Date | null {
-  // Try various date formats
-  const formats = [
-    // "January 15, 2024" or "January 15 2024"
-    /^(\w+)\s+(\d{1,2}),?\s*(\d{4})$/,
-    // "01/15/2024" or "01-15-2024"
-    /^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{2,4})$/,
-    // "January 15" (assume current/next year)
-    /^(\w+)\s+(\d{1,2})(?:st|nd|rd|th)?$/,
-  ];
-
-  for (const format of formats) {
-    const match = dateStr.match(format);
-    if (match) {
-      try {
-        // Full date with year
-        if (match[3] && match[3].length === 4) {
-          const date = new Date(`${match[1]} ${match[2]}, ${match[3]}`);
-          if (!isNaN(date.getTime())) return date;
-        }
-        // Numeric format
-        if (/^\d+$/.test(match[1])) {
-          let year = match[3];
-          if (year.length === 2) {
-            year = '20' + year;
-          }
-          const date = new Date(parseInt(year), parseInt(match[1]) - 1, parseInt(match[2]));
-          if (!isNaN(date.getTime())) return date;
-        }
-        // Month name without year - assume upcoming
-        if (!match[3]) {
-          const currentYear = new Date().getFullYear();
-          let date = new Date(`${match[1]} ${match[2]}, ${currentYear}`);
-          // If date is in the past, assume next year
-          if (date < new Date()) {
-            date = new Date(`${match[1]} ${match[2]}, ${currentYear + 1}`);
-          }
-          if (!isNaN(date.getTime())) return date;
-        }
-      } catch {
-        continue;
-      }
-    }
-  }
-  return null;
-}
-
-function isReasonableDate(date: Date): boolean {
-  const now = new Date();
-  const sixMonthsAgo = new Date(now);
-  sixMonthsAgo.setMonth(sixMonthsAgo.getMonth() - 6);
-  const oneYearFromNow = new Date(now);
-  oneYearFromNow.setFullYear(oneYearFromNow.getFullYear() + 1);
-
-  return date >= sixMonthsAgo && date <= oneYearFromNow;
-}
-
-function calculateConfidence(parsed: ParsedBill, message: GmailMessage): number {
-  let score = 0;
-  const factors: number[] = [];
-
-  // Has recognized biller (+0.3)
-  if (parsed.billerName && parsed.category) {
-    factors.push(0.3);
-  } else if (parsed.billerName) {
-    factors.push(0.15);
-  }
-
-  // Has amount (+0.3)
-  if (parsed.amount !== null) {
-    factors.push(0.3);
-  }
-
-  // Has due date (+0.2)
-  if (parsed.dueDate !== null) {
-    factors.push(0.2);
-  }
-
-  // Subject contains strong bill keywords (+0.2)
-  const strongKeywords = /\b(bill|invoice|statement|payment due|amount due)\b/i;
-  if (strongKeywords.test(message.subject)) {
-    factors.push(0.2);
-  }
-
-  score = factors.reduce((sum, f) => sum + f, 0);
-
-  // Cap at 1.0
-  return Math.min(score, 1);
 }

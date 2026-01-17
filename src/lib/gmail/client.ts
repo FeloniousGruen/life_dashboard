@@ -1,6 +1,13 @@
 import { google } from 'googleapis';
 import { getOAuth2Client } from './oauth';
 
+export interface AttachmentInfo {
+  id: string;
+  filename: string;
+  mimeType: string;
+  size: number;
+}
+
 export interface GmailMessage {
   id: string;
   threadId: string;
@@ -9,6 +16,7 @@ export interface GmailMessage {
   date: Date;
   snippet: string;
   body: string;
+  attachments: AttachmentInfo[];
 }
 
 export function getGmailClient(accessToken: string) {
@@ -54,6 +62,9 @@ export async function searchEmails(
       // Extract body text
       const body = extractBody(msg.data.payload);
 
+      // Extract attachment info
+      const attachments = extractAttachmentInfo(msg.data.payload);
+
       messages.push({
         id,
         threadId: msg.data.threadId || '',
@@ -62,6 +73,7 @@ export async function searchEmails(
         date: new Date(dateStr),
         snippet: msg.data.snippet || '',
         body,
+        attachments,
       });
     } catch (error) {
       console.error(`Failed to fetch message ${id}:`, error);
@@ -123,4 +135,58 @@ function stripHtml(html: string): string {
     .replace(/&#39;/g, "'")
     .replace(/\s+/g, ' ')
     .trim();
+}
+
+/**
+ * Extract attachment metadata from message payload
+ */
+function extractAttachmentInfo(payload: any): AttachmentInfo[] {
+  const attachments: AttachmentInfo[] = [];
+
+  function findAttachments(part: any) {
+    if (!part) return;
+
+    // Check if this part is an attachment
+    if (part.filename && part.body?.attachmentId) {
+      attachments.push({
+        id: part.body.attachmentId,
+        filename: part.filename,
+        mimeType: part.mimeType || 'application/octet-stream',
+        size: part.body.size || 0,
+      });
+    }
+
+    // Recursively check nested parts
+    if (part.parts) {
+      for (const subpart of part.parts) {
+        findAttachments(subpart);
+      }
+    }
+  }
+
+  findAttachments(payload);
+  return attachments;
+}
+
+/**
+ * Download attachment content by ID
+ */
+export async function getAttachment(
+  accessToken: string,
+  messageId: string,
+  attachmentId: string
+): Promise<Buffer> {
+  const gmail = getGmailClient(accessToken);
+
+  const response = await gmail.users.messages.attachments.get({
+    userId: 'me',
+    messageId,
+    id: attachmentId,
+  });
+
+  if (!response.data.data) {
+    throw new Error('Attachment data not found');
+  }
+
+  return Buffer.from(response.data.data, 'base64url');
 }
